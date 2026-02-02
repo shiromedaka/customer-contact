@@ -565,3 +565,103 @@ def adjust_string(s):
     
     # OSがWindows以外の場合はそのまま返す
     return s
+
+
+def run_employee_skill_search(chat_message):
+    """
+    問い合わせ内容に基づいて、最適な対応従業員を検索して情報を返す
+
+    Args:
+        chat_message: ユーザーからの問い合わせメッセージ
+
+    Returns:
+        対応可能な従業員の情報テキスト
+    """
+    logger = logging.getLogger(ct.LOGGER_NAME)
+    
+    try:
+        # 従業員情報と問い合わせ対応履歴のCSVを読み込む
+        employee_loader = CSVLoader(
+            file_path=ct.EMPLOYEE_FILE_PATH,
+            encoding=ct.CSV_ENCODING
+        )
+        docs_employees = employee_loader.load()
+        
+        inquiry_loader = CSVLoader(
+            file_path=ct.INQUIRY_HISTORY_FILE_PATH,
+            encoding=ct.CSV_ENCODING
+        )
+        docs_history = inquiry_loader.load()
+        
+        # メタデータの調整
+        for doc in docs_employees:
+            for key in doc.metadata:
+                doc.metadata[key] = adjust_string(doc.metadata[key])
+        
+        for doc in docs_history:
+            for key in doc.metadata:
+                doc.metadata[key] = adjust_string(doc.metadata[key])
+        
+        # 参照先データを整形
+        docs_all = adjust_reference_data(docs_employees, docs_history)
+        
+        # テキストのみを抽出
+        docs_all_page_contents = []
+        for doc in docs_all:
+            docs_all_page_contents.append(doc.page_content)
+        
+        # Retrieverの作成
+        embeddings = OpenAIEmbeddings()
+        db = Chroma.from_documents(docs_all, embedding=embeddings)
+        retriever = db.as_retriever(search_kwargs={"k": ct.TOP_K})
+        
+        bm25_retriever = BM25Retriever.from_texts(
+            docs_all_page_contents,
+            preprocess_func=preprocess_func,
+            k=ct.TOP_K
+        )
+        
+        retriever = EnsembleRetriever(
+            retrievers=[bm25_retriever, retriever],
+            weights=ct.RETRIEVER_WEIGHTS
+        )
+        
+        # 問い合わせ内容と関連性の高い従業員情報を取得
+        employees = retriever.invoke(chat_message)
+        
+        # プロンプトに埋め込むための従業員情報テキストを取得
+        context = get_context(employees)
+        
+        # 従業員選択用のプロンプトテンプレートを使用
+        prompt_template = ChatPromptTemplate.from_messages([
+            ("system", ct.SYSTEM_PROMPT_EMPLOYEE_SELECTION)
+        ])
+        
+        # フォーマット文字列を生成
+        output_parser = CommaSeparatedListOutputParser()
+        format_instruction = output_parser.get_format_instructions()
+        
+        # 問い合わせ内容と関連性が高い従業員のID一覧を取得
+        messages = prompt_template.format_prompt(
+            context=context,
+            query=chat_message,
+            format_instruction=format_instruction
+        ).to_messages()
+        
+        employee_id_response = st.session_state.llm(messages)
+        employee_ids = output_parser.parse(employee_id_response.content)
+        
+        # 従業員IDと対応者情報を結合してテキスト化
+        if employee_ids:
+            target_employees = get_target_employees(employees, employee_ids)
+            employee_info_text = "対応可能な従業員：\n"
+            for emp in target_employees:
+                content = emp.page_content
+                employee_info_text += f"- {content}\n"
+            return employee_info_text
+        else:
+            return "この問い合わせに対応できる従業員が見つかりませんでした。"
+    
+    except Exception as e:
+        logger.error(f"社員スキル検索処理中にエラー発生: {e}")
+        raise

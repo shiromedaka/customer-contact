@@ -148,6 +148,12 @@ def initialize_agent_executor():
             name = ct.SEARCH_WEB_INFO_TOOL_NAME,
             func=search.run,
             description=ct.SEARCH_WEB_INFO_TOOL_DESCRIPTION
+        ),
+        # 社員スキル検索用のTool
+        Tool(
+            name=ct.SEARCH_EMPLOYEE_SKILL_TOOL_NAME,
+            func=utils.run_employee_skill_search,
+            description=ct.SEARCH_EMPLOYEE_SKILL_TOOL_DESCRIPTION
         )
     ]
 
